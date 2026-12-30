@@ -71,15 +71,16 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             Log.d(TAG, "Allowing duplicate ANNOUNCE from direct neighbor: $messageID")
         }
 
-        // Add to processed messages
-        processedMessages.add(messageID)
-        messageTimestamps[messageID] = currentTime
-        
-        // Enforce mandatory signature verification
+        // Enforce mandatory signature verification BEFORE marking as processed
+        // (prevents unauthenticated spoofed packets from poisoning the deduplication cache)
         if (!verifyPacketSignature(packet, peerID)) {
             Log.w(TAG, "Dropping packet from $peerID due to signature verification failure")
             return false
         }
+
+        // Add to processed messages only after signature verification succeeds
+        processedMessages.add(messageID)
+        messageTimestamps[messageID] = currentTime
         
         Log.d(TAG, "Packet validation passed for $peerID, messageID: $messageID")
         return true
@@ -102,11 +103,40 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
         // Skip our own handshake messages
         if (peerID == myPeerID) return false
 
-        // If we already have an established session but the peer is initiating a new handshake,
-        // drop the existing session so we can re-establish cleanly.
+        // Validate Noise XX handshake payload BEFORE touching any existing session
+        val payload = packet.payload
+        if (payload.isEmpty()) {
+            Log.w(TAG, "Noise handshake packet from $peerID has empty payload")
+            return false
+        }
+        val validHandshakeSizes = setOf(32, 48, 96)
+        val maxHandshakeSize = 96 + app.axzora.chat.util.AppConstants.Noise.MAX_PAYLOAD_SIZE_BYTES
+        if (payload.size !in validHandshakeSizes && (payload.size < 32 || payload.size > maxHandshakeSize)) {
+            Log.w(TAG, "Rejecting Noise handshake from $peerID with invalid payload size: ${payload.size}")
+            return false
+        }
+        if (payload.all { it == 0.toByte() }) {
+            Log.w(TAG, "Rejecting all-zero Noise handshake payload from $peerID")
+            return false
+        }
+
+        // Prevent duplicate handshake processing before modifying session state
+        val exchangeKey = "$peerID-${payload.sliceArray(0 until minOf(16, payload.size)).contentHashCode()}"
+        val hasEstablished = encryptionService.hasEstablishedSession(peerID)
+
+        // Only a valid Noise XX message 1 (32-byte non-zero ephemeral key) may trigger re-handshake
+        // on an already-established session; ignore malformed/non-init packets so peers cannot DoS sessions.
         var forcedRehandshake = false
-        if (encryptionService.hasEstablishedSession(peerID)) {
-            Log.d(TAG, "Received new Noise handshake from $peerID with an existing session. Dropping old session to re-handshake.")
+        if (hasEstablished) {
+            if (payload.size != 32) {
+                Log.w(TAG, "Ignoring non-init Noise handshake (${payload.size} bytes) for established session $peerID")
+                return false
+            }
+            if (processedKeyExchanges.contains(exchangeKey)) {
+                Log.d(TAG, "Ignoring duplicate Noise re-handshake from $peerID: $exchangeKey")
+                return false
+            }
+            Log.d(TAG, "Received valid Noise XX msg 1 from $peerID with an existing session. Dropping old session to re-handshake.")
             try {
                 encryptionService.removePeer(peerID)
                 forcedRehandshake = true
@@ -115,24 +145,16 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             }
         }
         
-        if (packet.payload.isEmpty()) {
-            Log.w(TAG, "Noise handshake packet has empty payload")
-            return false
-        }
-        
-        // Prevent duplicate handshake processing
-        val exchangeKey = "$peerID-${packet.payload.sliceArray(0 until minOf(16, packet.payload.size)).contentHashCode()}"
-        
         if (!forcedRehandshake && processedKeyExchanges.contains(exchangeKey)) {
             Log.d(TAG, "Already processed handshake: $exchangeKey")
             return false
         }
-        Log.d(TAG, "Processing Noise handshake from $peerID (${packet.payload.size} bytes)")
+        Log.d(TAG, "Processing Noise handshake from $peerID (${payload.size} bytes)")
         processedKeyExchanges.add(exchangeKey)
         
         try {
             // Process the Noise handshake through the updated EncryptionService
-            val response = encryptionService.processHandshakeMessage(packet.payload, peerID)
+            val response = encryptionService.processHandshakeMessage(payload, peerID)
             
             if (response != null) {
                 Log.d(TAG, "Successfully processed Noise handshake from $peerID, sending response")
@@ -142,7 +164,7 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
             // Check if session is now established (handshake complete)
             if (encryptionService.hasEstablishedSession(peerID)) {
                 Log.d(TAG, "✅ Noise handshake completed with $peerID")
-                delegate?.onKeyExchangeCompleted(peerID, packet.payload)
+                delegate?.onKeyExchangeCompleted(peerID, payload)
             }
             return true
 

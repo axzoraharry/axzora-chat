@@ -1,6 +1,5 @@
 package app.axzora.chat.ui
 
-import android.os.SystemClock
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
@@ -44,11 +43,34 @@ fun AppLockScreen(
 
     val pinLength = remember { AppLockPreferenceManager.getPinLength() }
     var enteredPin by remember { mutableStateOf("") }
-    var wrongAttempts by remember { mutableIntStateOf(0) }
+    var wrongAttempts by remember { mutableIntStateOf(AppLockPreferenceManager.getFailedAttempts()) }
     var showPinError by remember { mutableStateOf(false) }
-    var cooldownEndTime by remember { mutableLongStateOf(0L) }
-    var remainingCooldown by remember { mutableIntStateOf(0) }
-    var showPinFallback by remember { mutableStateOf(false) }
+    val initialCooldownEnd = remember {
+        val storedEnd = AppLockPreferenceManager.getCooldownEndTimeMs()
+        val now = System.currentTimeMillis()
+        val maxEnd = now + COOLDOWN_SECONDS * 1000L
+        when {
+            storedEnd <= now -> {
+                if (storedEnd > 0L) AppLockPreferenceManager.setCooldownEndTimeMs(0L)
+                0L
+            }
+            storedEnd > maxEnd -> {
+                AppLockPreferenceManager.setCooldownEndTimeMs(maxEnd)
+                maxEnd
+            }
+            else -> storedEnd
+        }
+    }
+    var cooldownEndTime by remember { mutableLongStateOf(initialCooldownEnd) }
+    var remainingCooldown by remember {
+        mutableIntStateOf(
+            if (initialCooldownEnd > System.currentTimeMillis()) {
+                (((initialCooldownEnd - System.currentTimeMillis()) / 1000L).toInt() + 1)
+                    .coerceIn(1, COOLDOWN_SECONDS.toInt())
+            } else 0
+        )
+    }
+    var showPinFallback by remember { mutableStateOf(initialCooldownEnd > System.currentTimeMillis()) }
 
     val biometricManager = remember { BiometricManager.from(context) }
     val canUseBiometric = remember {
@@ -56,16 +78,18 @@ fun AppLockScreen(
                 BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    // Cooldown countdown timer
+    // Cooldown countdown timer (persisted across activity & process restarts)
     LaunchedEffect(cooldownEndTime) {
-        if (cooldownEndTime > 0) {
-            while (SystemClock.elapsedRealtime() < cooldownEndTime) {
-                remainingCooldown =
-                    ((cooldownEndTime - SystemClock.elapsedRealtime()) / 1000).toInt() + 1
+        if (cooldownEndTime > 0L) {
+            while (System.currentTimeMillis() < cooldownEndTime) {
+                val remainingMs = (cooldownEndTime - System.currentTimeMillis())
+                    .coerceIn(0L, COOLDOWN_SECONDS * 1000L)
+                remainingCooldown = (remainingMs / 1000L).toInt() + 1
                 delay(500)
             }
             remainingCooldown = 0
-            cooldownEndTime = 0
+            cooldownEndTime = 0L
+            AppLockPreferenceManager.setCooldownEndTimeMs(0L)
             enteredPin = ""
         }
     }
@@ -78,6 +102,10 @@ fun AppLockScreen(
         val executor = ContextCompat.getMainExecutor(context)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                AppLockPreferenceManager.resetLockoutState()
+                wrongAttempts = 0
+                cooldownEndTime = 0L
+                remainingCooldown = 0
                 AppLockManager.unlock()
                 onUnlocked()
             }
@@ -99,9 +127,9 @@ fun AppLockScreen(
         prompt.authenticate(info)
     }
 
-    // Auto-fire biometric on first composition
+    // Auto-fire biometric on first composition (unless currently in cooldown)
     LaunchedEffect(Unit) {
-        if (canUseBiometric) {
+        if (canUseBiometric && remainingCooldown == 0) {
             launchBiometric()
         } else {
             showPinFallback = true
@@ -112,14 +140,24 @@ fun AppLockScreen(
     LaunchedEffect(enteredPin) {
         if (enteredPin.length == pinLength && remainingCooldown == 0) {
             if (AppLockPreferenceManager.verifyPin(enteredPin)) {
+                AppLockPreferenceManager.resetLockoutState()
+                wrongAttempts = 0
+                cooldownEndTime = 0L
+                remainingCooldown = 0
                 AppLockManager.unlock()
                 onUnlocked()
             } else {
                 wrongAttempts++
                 showPinError = true
                 if (wrongAttempts >= MAX_ATTEMPTS) {
-                    cooldownEndTime = SystemClock.elapsedRealtime() + COOLDOWN_SECONDS * 1000
+                    val newCooldownEnd = System.currentTimeMillis() + COOLDOWN_SECONDS * 1000L
+                    cooldownEndTime = newCooldownEnd
+                    remainingCooldown = COOLDOWN_SECONDS.toInt()
                     wrongAttempts = 0
+                    AppLockPreferenceManager.setFailedAttempts(0)
+                    AppLockPreferenceManager.setCooldownEndTimeMs(newCooldownEnd)
+                } else {
+                    AppLockPreferenceManager.setFailedAttempts(wrongAttempts)
                 }
                 delay(2500)
                 enteredPin = ""

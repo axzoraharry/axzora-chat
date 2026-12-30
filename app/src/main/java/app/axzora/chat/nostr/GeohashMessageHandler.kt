@@ -58,6 +58,14 @@ class GeohashMessageHandler(
                 if (event.kind != NostrKind.EPHEMERAL_EVENT && event.kind != NostrKind.GEOHASH_PRESENCE) return@launch
                 val tagGeo = event.tags.firstOrNull { it.size >= 2 && it[0] == "g" }?.getOrNull(1)
                 if (tagGeo == null || !tagGeo.equals(subscribedGeohash, true)) return@launch
+
+                // Verify event integrity & BIP-340 Schnorr signature before deduplication or state mutation.
+                // Presence events (kind 20001) legitimately have empty content, so check pubkey/timestamp + signature.
+                if (event.createdAt <= 0 || !NostrCrypto.isValidPublicKey(event.pubkey) || !event.isValidSignature()) {
+                    Log.w(TAG, "Dropping geohash event ${event.id.take(16)} with invalid signature or metadata")
+                    return@launch
+                }
+
                 if (dedupe(event.id)) return@launch
 
                 // PoW validation (if enabled) - apply to chat messages primarily

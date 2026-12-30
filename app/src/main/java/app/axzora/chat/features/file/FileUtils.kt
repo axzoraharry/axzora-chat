@@ -14,6 +14,20 @@ import java.util.*
 object FileUtils {
 
     private const val TAG = "FileUtils"
+    private val SAFE_EXTENSION_REGEX = Regex("^[A-Za-z0-9]{1,10}$")
+
+    /**
+     * Sanitize a filename extension strictly to [A-Za-z0-9]{1,10} (falling back to [fallback])
+     * to prevent path traversal or invalid characters in File.createTempFile / disk writes.
+     */
+    fun sanitizeExtension(fileName: String?, fallback: String = "bin"): String {
+        val leafName = fileName
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?: return fallback
+        val raw = leafName.substringAfterLast('.', missingDelimiterValue = "")
+        return if (SAFE_EXTENSION_REGEX.matches(raw)) raw else fallback
+    }
 
     /**
      * Save a file from URI to app's file directory with unique filename
@@ -31,8 +45,8 @@ object FileUtils {
             }
             Log.d(TAG, "📂 Opened input stream successfully")
 
-            // Determine file extension
-            val extension = originalName?.substringAfterLast(".") ?: "bin"
+            // Determine sanitized file extension
+            val extension = sanitizeExtension(originalName)
             val fileName = "file_${System.currentTimeMillis()}.$extension"
 
             // Create incoming dir if needed
@@ -79,16 +93,21 @@ object FileUtils {
                     }
                 } catch (_: Exception) { null }
             }
-            val extension = displayName?.substringAfterLast('.', missingDelimiterValue = "")?.takeIf { it.isNotBlank() }
+            val rawExt = displayName?.substringAfterLast('.', missingDelimiterValue = "")?.takeIf { it.isNotBlank() }
                 ?: run {
                     // Try mime type to extension
                     val mime = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
                     android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
                 }
-            // Preserve original filename (without artificial prefixes), ensure uniqueness
-            val baseName = displayName?.substringBeforeLast('.')?.take(64)?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val extension = sanitizeExtension(".$rawExt")
+            // Preserve original filename (without artificial prefixes), ensure uniqueness & no traversal
+            val baseName = displayName?.substringBeforeLast('.')
+                ?.take(64)
+                ?.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                ?.trim('_')
+                ?.ifBlank { "file" }
                 ?: "file"
-            var fileName = if (extension.isNotBlank()) "$baseName.$extension" else baseName
+            var fileName = "$baseName.$extension"
 
             // Create outgoing dir if needed
             val outgoingDir = File(context.filesDir, "files/outgoing").apply {
@@ -99,7 +118,7 @@ object FileUtils {
             if (target.exists()) {
                 var idx = 1
                 val pureBase = baseName
-                val dotExt = if (extension.isNotBlank()) ".${extension}" else ""
+                val dotExt = ".$extension"
                 while (target.exists() && idx < 1000) {
                     fileName = "$pureBase ($idx)$dotExt"
                     target = File(outgoingDir, fileName)
@@ -204,30 +223,29 @@ object FileUtils {
         val dir = java.io.File(baseDir, subdir).apply { mkdirs() }
 
         fun extFromMime(m: String): String = when (m.lowercase()) {
-            "image/jpeg", "image/jpg" -> ".jpg"
-            "image/png" -> ".png"
-            "image/webp" -> ".webp"
-            "application/pdf" -> ".pdf"
-            "text/plain" -> ".txt"
-            else -> if (isImage) ".jpg" else ".bin"
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "application/pdf" -> "pdf"
+            "text/plain" -> "txt"
+            else -> if (isImage) "jpg" else "bin"
         }
 
-        // Prefer transmitted original name; ensure uniqueness to avoid overwrites
-        val baseName = (file.fileName.takeIf { it.isNotBlank() }
-            ?: (if (isImage) "img" else "file"))
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val ext = extFromMime(lowerMime)
-        var safeName = if (baseName.contains('.')) baseName else baseName + ext
+        // Sanitize both base name and extension strictly to prevent traversal or malformed names
+        val rawName = file.fileName.trim()
+        val fallbackExt = extFromMime(lowerMime)
+        val safeExt = sanitizeExtension(rawName, fallback = fallbackExt)
+        val rawBase = if (rawName.contains('.')) rawName.substringBeforeLast('.') else rawName
+        val safeBase = rawBase
+            .replace(Regex("[^A-Za-z0-9_-]"), "_")
+            .take(64)
+            .trim('_')
+            .ifBlank { if (isImage) "img" else "file" }
+
+        var safeName = "$safeBase.$safeExt"
         var idx = 1
         while (java.io.File(dir, safeName).exists() && idx < 1000) {
-            val dot = safeName.lastIndexOf('.')
-            safeName = if (dot > 0) {
-                val b = safeName.substring(0, dot)
-                val e = safeName.substring(dot)
-                "$b ($idx)$e"
-            } else {
-                "$safeName ($idx)"
-            }
+            safeName = "$safeBase ($idx).$safeExt"
             idx++
         }
 
@@ -241,21 +259,14 @@ object FileUtils {
                 var fallback = safeName
                 var idx2 = 1
                 while (java.io.File(context.cacheDir, fallback).exists() && idx2 < 1000) {
-                    val dot = fallback.lastIndexOf('.')
-                    fallback = if (dot > 0) {
-                        val b = fallback.substring(0, dot)
-                        val e = fallback.substring(dot)
-                        "$b ($idx2)$e"
-                    } else {
-                        "$fallback ($idx2)"
-                    }
+                    fallback = "$safeBase ($idx2).$safeExt"
                     idx2++
                 }
                 val out = java.io.File(context.cacheDir, fallback)
                 out.outputStream().use { it.write(file.content) }
                 out.absolutePath
             } catch (_: Exception) {
-                val tmp = java.io.File.createTempFile(if (isImage) "img_" else "file_", if (isImage) ".jpg" else ".bin")
+                val tmp = java.io.File.createTempFile(if (isImage) "img_" else "file_", ".$safeExt", context.cacheDir)
                 tmp.writeBytes(file.content)
                 tmp.absolutePath
             }

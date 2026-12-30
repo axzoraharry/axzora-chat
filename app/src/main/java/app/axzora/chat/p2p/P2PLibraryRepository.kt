@@ -6,6 +6,8 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import app.axzora.chat.util.AppConstants
 import golib.Golib
 import golib.MobileConnectionHandler
@@ -126,6 +128,7 @@ class P2PLibraryRepository(
     companion object {
         private const val TAG = "P2PLibraryRepository"
         private const val PREFS_NAME = "p2p_prefs"
+        private const val SECURE_PREFS_NAME = "p2p_secure_prefs"
         private const val KEY_PRIVATE_KEY = "p2p_private_key"
         private const val KEY_PEER_ID = "p2p_peer_id"
         private const val KEY_DAILY_BANDWIDTH_DATE = "daily_bandwidth_date"
@@ -146,9 +149,23 @@ class P2PLibraryRepository(
     // Mutex for atomic node state transitions (prevents race conditions during startup)
     private val nodeLock = Mutex()
     
-    // Preferences for key storage
+    // Non-sensitive preferences (peer cache, bandwidth stats, peer ID)
     private val prefs by lazy {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    // Hardware-backed encrypted preferences for libp2p private key material
+    private val securePrefs by lazy {
+        val masterKey = MasterKey.Builder(context, MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        EncryptedSharedPreferences.create(
+            context,
+            SECURE_PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
     }
 
     private val connectivityManager by lazy {
@@ -1368,13 +1385,26 @@ class P2PLibraryRepository(
     // ============== Key Management ==============
     
     private fun getStoredPrivateKey(): String? {
-        return prefs.getString(KEY_PRIVATE_KEY, null)
+        securePrefs.getString(KEY_PRIVATE_KEY, null)?.let { return it }
+
+        // One-time migration from legacy plaintext p2p_prefs.xml into EncryptedSharedPreferences
+        val legacyKey = prefs.getString(KEY_PRIVATE_KEY, null)
+        if (!legacyKey.isNullOrBlank()) {
+            val saved = securePrefs.edit().putString(KEY_PRIVATE_KEY, legacyKey).commit()
+            if (saved) {
+                prefs.edit().remove(KEY_PRIVATE_KEY).commit()
+                Log.i(TAG, "Migrated P2P private key from plaintext prefs to EncryptedSharedPreferences")
+            }
+            return legacyKey
+        }
+        return null
     }
     
     private fun generateAndStoreNewKey(): String {
         val newKey = Golib.generateNewKey()
-        prefs.edit().putString(KEY_PRIVATE_KEY, newKey).apply()
-        Log.d(TAG, "Generated and stored new P2P key")
+        securePrefs.edit().putString(KEY_PRIVATE_KEY, newKey).commit()
+        prefs.edit().remove(KEY_PRIVATE_KEY).apply()
+        Log.d(TAG, "Generated and stored new P2P key in EncryptedSharedPreferences")
         return newKey
     }
     
@@ -1383,7 +1413,8 @@ class P2PLibraryRepository(
      * Must be called before startNode() to take effect.
      */
     fun setPrivateKey(privateKeyBase64: String) {
-        prefs.edit().putString(KEY_PRIVATE_KEY, privateKeyBase64).apply()
+        securePrefs.edit().putString(KEY_PRIVATE_KEY, privateKeyBase64).commit()
+        prefs.edit().remove(KEY_PRIVATE_KEY).apply()
     }
     
     /**
@@ -1394,11 +1425,21 @@ class P2PLibraryRepository(
     }
     
     /**
-     * Clear all P2P keys (for identity reset).
+     * Clear all P2P keys, cached peer metadata, and debug log (for panic/identity reset).
      */
     fun clearKeys() {
-        prefs.edit().clear().apply()
-        Log.d(TAG, "Cleared P2P keys")
+        runCatching { securePrefs.edit().clear().commit() }
+        runCatching { prefs.edit().clear().commit() }
+        runCatching { Golib.clearDebugLogs() }
+        runCatching { File(context.filesDir, LOG_FILE_NAME).delete() }
+        _peerID.value = null
+        _multiaddrs.value = ""
+        _dhtStatus.value = ""
+        synchronized(connectedPeersLock) {
+            _connectedPeers.value = emptyList()
+            _totalConnectedPeers.value = 0
+        }
+        Log.w(TAG, "Cleared P2P keys, preferences, and debug logs")
     }
     
     // ============== V3: Focus & Priority APIs ==============

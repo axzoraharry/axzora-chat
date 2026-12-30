@@ -1353,8 +1353,35 @@ class ChatViewModel(
             try {
                 app.axzora.chat.p2p.P2PAliasRegistry.clear()
                 app.axzora.chat.p2p.P2PFavoritesRegistry.clear()
-                Log.d(TAG, "Cleared P2P alias and favorites registries")
-            } catch (_: Exception) { }
+                val appCtx = getApplication<Application>()
+                val p2pTransport = app.axzora.chat.p2p.P2PTransport.getInstance(appCtx)
+                val p2pRepo = p2pTransport.p2pRepository
+                // Synchronously wipe P2P private keys, prefs, topics, and debug log first
+                p2pRepo.clearKeys()
+                try {
+                    app.axzora.chat.p2p.P2PTopicsRepository.getInstance(appCtx, p2pRepo).clearAllData()
+                } catch (_: Exception) {
+                    appCtx.getSharedPreferences("p2p_topics", android.content.Context.MODE_PRIVATE)
+                        .edit().clear().commit()
+                }
+                try {
+                    java.io.File(appCtx.filesDir, "p2p_debug.log").delete()
+                } catch (_: Exception) { }
+                // Stop active libp2p node asynchronously so fresh keys are generated on next start
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        p2pRepo.stopNode()
+                    } catch (_: Exception) { }
+                    // Re-clear keys & debug log after stopNode() in case stop persisted bandwidth/peer cache
+                    try {
+                        p2pRepo.clearKeys()
+                        java.io.File(appCtx.filesDir, "p2p_debug.log").delete()
+                    } catch (_: Exception) { }
+                }
+                Log.d(TAG, "Cleared P2P keys, topics, debug logs, alias and favorites registries")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to clear P2P data during panic: ${e.message}")
+            }
              
             Log.d(TAG, "Cleared all cryptographic data")
         } catch (e: Exception) {

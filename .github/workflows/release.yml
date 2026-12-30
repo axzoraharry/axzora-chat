@@ -26,7 +26,7 @@ jobs:
           gradle-version: wrapper
 
       - name: Cache Gradle files
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
@@ -35,73 +35,128 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      - name: Configure release signing
+        id: signing
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ -n "$SIGNING_KEY" ] && [ -n "$ALIAS" ] && [ -n "$KEY_STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$SIGNING_KEY" | base64 --decode > /tmp/axzora-release.jks
+            cat > local.properties <<EOF
+          KEYSTORE_PATH=/tmp/axzora-release.jks
+          KEYSTORE_PASSWORD=$KEY_STORE_PASSWORD
+          KEY_ALIAS=$ALIAS
+          KEY_PASSWORD=$KEY_PASSWORD
+          EOF
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured."
+          else
+            if [ "$REF_TYPE" = "tag" ]; then
+              echo "::error::Missing required APK signing secrets (SIGNING_KEY, ALIAS, KEY_STORE_PASSWORD, KEY_PASSWORD) for release tag build."
+              exit 1
+            fi
+            echo "::warning::Signing secrets not configured; proceeding with unsigned workflow_dispatch dry run."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Grant execute permission for Gradlew
         run: chmod +x ./gradlew
 
-      - name: Build Release APKs (with architecture splits)
+      - name: Build Release APKs (arm64-v8a and universal splits)
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: List APK files
-        run: |
-          echo "APK files built:"
-          find app/build/outputs/apk/release -name "*.apk" -type f -exec ls -lh {} \;
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f /tmp/axzora-release.jks local.properties
 
-      - name: Rename APKs for GitHub Release
+      - name: Rename and verify APKs for GitHub Release
         run: |
+          set -euo pipefail
           cd app/build/outputs/apk/release
-          [ -f "app-arm64-v8a-release-unsigned.apk" ] && mv app-arm64-v8a-release-unsigned.apk bitchat-android-arm64.apk
-          [ -f "app-x86_64-release-unsigned.apk" ] && mv app-x86_64-release-unsigned.apk bitchat-android-x86_64.apk
-          [ -f "app-universal-release-unsigned.apk" ] && mv app-universal-release-unsigned.apk bitchat-android-universal.apk
+          ls -lh
 
-      - name: DEBUG
-        run: |
-          set -x
-          pwd
-          ls -all
-          cd app/build/outputs/
-          ls -all
-          tree || ls -R
+          if [ -f "app-arm64-v8a-release.apk" ]; then
+            mv app-arm64-v8a-release.apk axzora-chat-arm64-v8a-release.apk
+          elif [ -f "app-arm64-v8a-release-unsigned.apk" ]; then
+            mv app-arm64-v8a-release-unsigned.apk axzora-chat-arm64-v8a-release.apk
+          else
+            echo "::error::Missing arm64-v8a release APK"
+            exit 1
+          fi
 
-      # Optional: Sign APKs (uncomment and configure secrets when ready)
-      # - name: Sign APKs
-      #   uses: r0adkll/sign-android-release@v1
-      #   with:
-      #     releaseDirectory: app/build/outputs/apk/release
-      #     signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-      #     alias: ${{ secrets.ALIAS }}
-      #     keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
-      #     keyPassword: ${{ secrets.KEY_PASSWORD }}
+          if [ -f "app-universal-release.apk" ]; then
+            mv app-universal-release.apk axzora-chat-universal-release.apk
+          elif [ -f "app-universal-release-unsigned.apk" ]; then
+            mv app-universal-release-unsigned.apk axzora-chat-universal-release.apk
+          else
+            echo "::error::Missing universal release APK"
+            exit 1
+          fi
 
-      - name: Upload APKs as artifacts
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+            "$APKSIGNER" verify --verbose axzora-chat-arm64-v8a-release.apk
+            "$APKSIGNER" verify --verbose axzora-chat-universal-release.apk
+          fi
+
+          sha256sum axzora-chat-arm64-v8a-release.apk axzora-chat-universal-release.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload APKs and checksums as artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: bitchat-android-release-${{ github.ref_name }}
-          path: app/build/outputs/apk/release/*.apk
+          name: axzora-chat-release-${{ github.ref_name }}
+          path: |
+            app/build/outputs/apk/release/axzora-chat-arm64-v8a-release.apk
+            app/build/outputs/apk/release/axzora-chat-universal-release.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt
           retention-days: 30
           if-no-files-found: error
 
   release:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          name: bitchat-android-release-${{ github.ref_name }}
+          name: axzora-chat-release-${{ github.ref_name }}
           path: release
+
+      - name: Generate release notes with SHA-256 checksums
+        run: |
+          set -euo pipefail
+          ARM64_SHA="$(awk '/axzora-chat-arm64-v8a-release\.apk/{print $1}' release/SHA256SUMS.txt)"
+          UNIV_SHA="$(awk '/axzora-chat-universal-release\.apk/{print $1}' release/SHA256SUMS.txt)"
+          cat > release/RELEASE_NOTES.md <<EOF
+          ## Axzora Chat ${{ github.ref_name }}
+
+          - **axzora-chat-arm64-v8a-release.apk** — ARM64 (recommended for modern Android devices)
+          - **axzora-chat-universal-release.apk** — Universal APK (fallback)
+
+          ### SHA-256 Checksums
+          \`\`\`
+          ${ARM64_SHA}  axzora-chat-arm64-v8a-release.apk
+          ${UNIV_SHA}  axzora-chat-universal-release.apk
+          \`\`\`
+          EOF
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release/bitchat-android-arm64.apk
-            release/bitchat-android-x86_64.apk
-            release/bitchat-android-universal.apk
+            release/axzora-chat-arm64-v8a-release.apk
+            release/axzora-chat-universal-release.apk
+            release/SHA256SUMS.txt
           name: Release ${{ github.ref_name }}
-          body: |
-            **bitchat-android-arm64.apk** - ARM64 (most phones)
-            **bitchat-android-x86_64.apk** - x86_64 (Chromebooks, tablets)
-            **bitchat-android-universal.apk** - All architectures (fallback)
+          body_path: release/RELEASE_NOTES.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

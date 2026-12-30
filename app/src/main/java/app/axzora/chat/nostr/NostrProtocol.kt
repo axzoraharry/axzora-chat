@@ -266,6 +266,11 @@ object NostrProtocol {
     ): NostrEvent? {
         Log.d(TAG, "Unwrapping gift wrap; content prefix='${giftWrap.content.take(3)}' length=${giftWrap.content.length}")
         
+        if (giftWrap.kind != NostrKind.GIFT_WRAP || !giftWrap.isValidSignature()) {
+            Log.w(TAG, "Rejecting gift wrap with invalid kind (${giftWrap.kind}) or signature")
+            return null
+        }
+        
         return try {
             val decrypted = NostrCrypto.decryptNIP44(
                 ciphertext = giftWrap.content,
@@ -290,7 +295,16 @@ object NostrProtocol {
                 sig = jsonObject.get("sig")?.asString
             )
             
-            Log.v(TAG, "Unwrapped seal with kind: ${seal.kind}")
+            if (seal.kind != NostrKind.SEAL) {
+                Log.w(TAG, "Rejecting unwrapped seal with unexpected kind: ${seal.kind}")
+                return null
+            }
+            if (!seal.isValidSignature()) {
+                Log.w(TAG, "Rejecting unwrapped seal with invalid signature from ${seal.pubkey.take(16)}...")
+                return null
+            }
+            
+            Log.v(TAG, "Unwrapped and verified seal with kind: ${seal.kind}")
             seal
         } catch (e: Exception) {
             Log.w(TAG, "Failed to unwrap gift wrap: ${e.message}")
@@ -302,6 +316,11 @@ object NostrProtocol {
         seal: NostrEvent,
         recipientPrivateKey: String
     ): NostrEvent? {
+        if (seal.kind != NostrKind.SEAL || !seal.isValidSignature()) {
+            Log.w(TAG, "Refusing to open unverified seal")
+            return null
+        }
+        
         return try {
             val decrypted = NostrCrypto.decryptNIP44(
                 ciphertext = seal.content,
@@ -316,7 +335,7 @@ object NostrProtocol {
             }
             
             val jsonObject = jsonElement.asJsonObject
-            NostrEvent(
+            val rumor = NostrEvent(
                 id = jsonObject.get("id")?.asString ?: "",
                 pubkey = jsonObject.get("pubkey")?.asString ?: "",
                 createdAt = jsonObject.get("created_at")?.asInt ?: 0,
@@ -325,6 +344,14 @@ object NostrProtocol {
                 content = jsonObject.get("content")?.asString ?: "",
                 sig = jsonObject.get("sig")?.asString
             )
+            
+            // NIP-17 impersonation defense: rumor pubkey MUST match the authenticated seal signer
+            if (rumor.pubkey.isEmpty() || rumor.pubkey != seal.pubkey) {
+                Log.w(TAG, "Rejecting NIP-17 rumor with pubkey mismatch (rumor=${rumor.pubkey.take(16)}, seal=${seal.pubkey.take(16)})")
+                return null
+            }
+            
+            rumor
         } catch (e: Exception) {
             Log.w(TAG, "Failed to open seal: ${e.message}")
             null
