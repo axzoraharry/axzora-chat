@@ -95,4 +95,31 @@ class NoiseReplayWindowTest {
         assertTrue("Nonce 1 is inside 1024-entry window at highest=1024", ok1)
         assertFalse("Nonce 1 must be rejected on replay", receive(1L, stateAfter1).first)
     }
+
+    @Test
+    fun largeNonceJump_exceedingSignedIntMax_clearsWindowWithoutOverflow() {
+        // Regression test: previously (receivedNonce - highestReceivedNonce).toInt() overflowed to
+        // negative Int for jumps >= 2^31 (e.g., 0x80000001L from 0L), bypassing window clear and
+        // causing ArrayIndexOutOfBoundsException.
+        val initialWindow = ByteArray(windowBytes) { 0xFF.toByte() }
+        val (newHighest, newWindow) = NoiseSession.markNonceAsSeen(0x80000001L, 0L, initialWindow)
+
+        assertTrue("Highest nonce must advance to 0x80000001L", newHighest == 0x80000001L)
+        assertTrue("Only bit 0 of byte 0 should be set after full window clear", newWindow[0].toInt() == 1)
+        for (i in 1 until newWindow.size) {
+            assertTrue("Byte $i must be cleared to 0", newWindow[i].toInt() == 0)
+        }
+        assertFalse(
+            "Replayed 0x80000001L must be rejected",
+            NoiseSession.isValidNonce(0x80000001L, newHighest, newWindow)
+        )
+        assertTrue(
+            "Unseen 0x80000000L within new window must be accepted",
+            NoiseSession.isValidNonce(0x80000000L, newHighest, newWindow)
+        )
+        assertFalse(
+            "Old nonce 0L must be rejected after jump",
+            NoiseSession.isValidNonce(0L, newHighest, newWindow)
+        )
+    }
 }

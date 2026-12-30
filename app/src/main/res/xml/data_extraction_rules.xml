@@ -1,35 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!-- Fail closed: exclude all app preferences, files, databases, and root storage from backups and transfers -->
     <cloud-backup>
-        <exclude domain="sharedpref" path="bitchat_prefs.xml"/>
-        <exclude domain="sharedpref" path="bitchat_crypto.xml"/>
-        <exclude domain="sharedpref" path="bitchat_crypto_secure.xml"/>
-        <exclude domain="sharedpref" path="bitchat_identity.xml"/>
-        <exclude domain="sharedpref" path="bitchat_applock.xml"/>
-        <exclude domain="sharedpref" path="p2p_prefs.xml"/>
-        <exclude domain="sharedpref" path="p2p_secure_prefs.xml"/>
-        <exclude domain="sharedpref" path="p2p_topics.xml"/>
-        <exclude domain="sharedpref" path="p2p_alias_registry.xml"/>
-        <exclude domain="sharedpref" path="p2p_favorites_registry.xml"/>
-        <exclude domain="sharedpref" path="geohash_alias_registry.xml"/>
-        <exclude domain="sharedpref" path="geohash_conversation_registry.xml"/>
-        <exclude domain="file" path="p2p_debug.log"/>
-        <exclude domain="file" path="files/"/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="file" path="."/>
+        <exclude domain="database" path="."/>
+        <exclude domain="root" path="."/>
     </cloud-backup>
     <device-transfer>
-        <exclude domain="sharedpref" path="bitchat_prefs.xml"/>
-        <exclude domain="sharedpref" path="bitchat_crypto.xml"/>
-        <exclude domain="sharedpref" path="bitchat_crypto_secure.xml"/>
-        <exclude domain="sharedpref" path="bitchat_identity.xml"/>
-        <exclude domain="sharedpref" path="bitchat_applock.xml"/>
-        <exclude domain="sharedpref" path="p2p_prefs.xml"/>
-        <exclude domain="sharedpref" path="p2p_secure_prefs.xml"/>
-        <exclude domain="sharedpref" path="p2p_topics.xml"/>
-        <exclude domain="sharedpref" path="p2p_alias_registry.xml"/>
-        <exclude domain="sharedpref" path="p2p_favorites_registry.xml"/>
-        <exclude domain="sharedpref" path="geohash_alias_registry.xml"/>
-        <exclude domain="sharedpref" path="geohash_conversation_registry.xml"/>
-        <exclude domain="file" path="p2p_debug.log"/>
-        <exclude domain="file" path="files/"/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="file" path="."/>
+        <exclude domain="database" path="."/>
+        <exclude domain="root" path="."/>
     </device-transfer>
 </data-extraction-rules>

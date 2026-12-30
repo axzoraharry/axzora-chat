@@ -356,6 +356,12 @@ class LocationNotesManager private constructor() {
      * Handle incoming event from subscription
      */
     private fun handleEvent(event: NostrEvent) {
+        // Defense-in-depth: verify BIP-340 Schnorr signature before accepting note
+        if (!event.isValidSignature()) {
+            Log.w(TAG, "🚫 Rejecting location note ${event.id.take(16)}... with invalid signature")
+            return
+        }
+
         // Validate event
         if (event.kind != NostrKind.TEXT_NOTE) {
             Log.v(TAG, "Ignoring non-text-note event: kind=${event.kind}")

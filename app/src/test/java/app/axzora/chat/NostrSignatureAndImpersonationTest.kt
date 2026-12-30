@@ -12,10 +12,17 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.ConscryptMode
 
 /**
  * Unit tests for NIP-17 seal/rumor sender impersonation defense and Nostr Schnorr verification (B2).
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+@ConscryptMode(ConscryptMode.Mode.OFF)
 class NostrSignatureAndImpersonationTest {
 
     private val gson = Gson()

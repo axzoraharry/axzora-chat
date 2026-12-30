@@ -44,7 +44,8 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [ -n "$SIGNING_KEY" ] && [ -n "$ALIAS" ] && [ -n "$KEY_STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+          set -euo pipefail
+          if [ -n "${SIGNING_KEY:-}" ] && [ -n "${ALIAS:-}" ] && [ -n "${KEY_STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
             echo "$SIGNING_KEY" | base64 --decode > /tmp/axzora-release.jks
             cat > local.properties <<EOF
           KEYSTORE_PATH=/tmp/axzora-release.jks
@@ -55,7 +56,7 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "Release signing configured."
           else
-            if [ "$REF_TYPE" = "tag" ]; then
+            if [ "${REF_TYPE:-}" = "tag" ]; then
               echo "::error::Missing required APK signing secrets (SIGNING_KEY, ALIAS, KEY_STORE_PASSWORD, KEY_PASSWORD) for release tag build."
               exit 1
             fi
@@ -109,7 +110,7 @@ jobs:
       - name: Upload APKs and checksums as artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: axzora-chat-release-${{ github.ref_name }}
+          name: axzora-chat-release-${{ github.run_id }}
           path: |
             app/build/outputs/apk/release/axzora-chat-arm64-v8a-release.apk
             app/build/outputs/apk/release/axzora-chat-universal-release.apk
@@ -128,7 +129,7 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          name: axzora-chat-release-${{ github.ref_name }}
+          name: axzora-chat-release-${{ github.run_id }}
           path: release
 
       - name: Generate release notes with SHA-256 checksums

@@ -201,12 +201,15 @@ class MainActivity : OrientationAwareActivity() {
                             )
                         }
                         // OTA banner rendered LAST inside root Box with statusBarsPadding so it is
-                        // never occluded by OnboardingFlowScreen/AppLockScreen or the system status bar.
-                        UpdateBanner(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .statusBarsPadding()
-                        )
+                        // never occluded by chat content or the system status bar, and hidden while
+                        // AppLockScreen or onboarding is active.
+                        if (!isLocked && currentOnboardingState == OnboardingState.COMPLETE) {
+                            UpdateBanner(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                            )
+                        }
                     }
                 }
             }

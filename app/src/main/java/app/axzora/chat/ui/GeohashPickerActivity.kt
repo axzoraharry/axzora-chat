@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -125,6 +126,17 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                     settings.allowUniversalAccessFromFileURLs = false
                                     webChromeClient = WebChromeClient()
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val url = request?.url?.toString() ?: return true
+                                            // Block all navigations outside our bundled asset page so
+                                            // external links (e.g. Leaflet attribution) cannot load with
+                                            // the Android JavascriptInterface attached.
+                                            return url != "file:///android_asset/geohash_picker.html"
+                                        }
+
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
                                             // Initialize to validated geohash if provided, otherwise center

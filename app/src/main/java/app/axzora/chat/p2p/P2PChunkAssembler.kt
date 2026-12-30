@@ -97,6 +97,13 @@ class P2PChunkAssembler {
         }
 
         synchronized(state.chunks) {
+            // Re-verify transfer is still active in `pending` after acquiring lock so a concurrent
+            // cleanup()/removePendingTransfer() cannot cause us to mutate orphaned state or leak totalPendingBytes.
+            if (pending[chunkId] !== state) {
+                Log.w(TAG, "Ignoring chunk for $chunkId: transfer expired or removed concurrently")
+                return null
+            }
+
             if (state.totalChunks != totalChunks) {
                 Log.w(TAG, "Rejecting chunk for $chunkId: mismatched totalChunks=$totalChunks (expected ${state.totalChunks})")
                 return null
@@ -105,9 +112,10 @@ class P2PChunkAssembler {
             val previousSize = state.chunks[chunkIndex]?.size?.toLong() ?: 0L
             val deltaBytes = chunkData.size.toLong() - previousSize
             val projectedTransferBytes = state.totalBytes + deltaBytes
-            val projectedGlobalBytes = totalPendingBytes.get() + deltaBytes
+            val projectedGlobalBytes = totalPendingBytes.addAndGet(deltaBytes)
 
             if (projectedTransferBytes > MAX_TOTAL_BYTES || projectedGlobalBytes > MAX_TOTAL_BYTES) {
+                totalPendingBytes.addAndGet(-deltaBytes)
                 Log.w(TAG, "Rejecting transfer $chunkId: size limit exceeded (transfer=$projectedTransferBytes, global=$projectedGlobalBytes, max=$MAX_TOTAL_BYTES)")
                 removePendingTransfer(chunkId, state)
                 return null
@@ -115,7 +123,6 @@ class P2PChunkAssembler {
 
             state.chunks[chunkIndex] = chunkData
             state.totalBytes = projectedTransferBytes
-            totalPendingBytes.addAndGet(deltaBytes)
             Log.d(TAG, "Chunk $chunkIndex/$totalChunks received for $chunkId")
 
             if (state.chunks.size == totalChunks) {
@@ -154,9 +161,11 @@ class P2PChunkAssembler {
         val expired = pending.entries.filter { it.value.timestamp < cutoff }
         expired.forEach { (key, state) ->
             synchronized(state.chunks) {
-                removePendingTransfer(key, state)
+                if (pending[key] === state) {
+                    removePendingTransfer(key, state)
+                    Log.d(TAG, "Expired incomplete chunk transfer: $key")
+                }
             }
-            Log.d(TAG, "Expired incomplete chunk transfer: $key")
         }
     }
 
@@ -164,7 +173,9 @@ class P2PChunkAssembler {
         job.cancel()
         pending.entries.forEach { (key, state) ->
             synchronized(state.chunks) {
-                removePendingTransfer(key, state)
+                if (pending[key] === state) {
+                    removePendingTransfer(key, state)
+                }
             }
         }
     }

@@ -24,6 +24,7 @@
 -keep class app.axzora.chat.geohash.** { *; }
 -keep class app.axzora.chat.geohash.OpenStreetMapGeocoderProvider$OsmResponse { *; }
 -keep class app.axzora.chat.geohash.OpenStreetMapGeocoderProvider$OsmAddress { *; }
+-keep class app.axzora.chat.services.SeenMessageStore$StorePayload { *; }
 
 # Preserve all @SerializedName fields for Gson
 -keepclassmembers class * {

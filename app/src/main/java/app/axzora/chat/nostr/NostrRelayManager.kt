@@ -725,9 +725,20 @@ class NostrRelayManager private constructor() {
                             return
                         }
                     }
+
+                    // SIGNATURE & METADATA VERIFICATION: Must run BEFORE deduplication so a
+                    // malicious relay cannot poison the deduplicator with a forged event.
+                    val incomingEvent = response.event
+                    if (incomingEvent.createdAt <= 0 ||
+                        !NostrCrypto.isValidPublicKey(incomingEvent.pubkey) ||
+                        !incomingEvent.isValidSignature()
+                    ) {
+                        Log.w(TAG, "🚫 Dropping invalid or forged event ${incomingEvent.id.take(16)}... from relay=$relayUrl")
+                        return
+                    }
                     
                     // DEDUPLICATION: Check if we've already processed this event
-                    val wasProcessed = eventDeduplicator.processEvent(response.event) { event ->
+                    val wasProcessed = eventDeduplicator.processEvent(incomingEvent) { event ->
                         // Only log non-gift-wrap events to reduce noise
                         if (event.kind != NostrKind.GIFT_WRAP) {
                             val originGeo = activeSubscriptions[response.subscriptionId]?.originGeohash
