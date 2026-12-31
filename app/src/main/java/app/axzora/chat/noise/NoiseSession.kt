@@ -47,7 +47,10 @@ class NoiseSession(
         /**
          * Check if nonce is valid for replay protection (matching iOS implementation)
          */
-        private fun isValidNonce(receivedNonce: Long, highestReceivedNonce: Long, replayWindow: ByteArray): Boolean {
+        internal fun isValidNonce(receivedNonce: Long, highestReceivedNonce: Long, replayWindow: ByteArray): Boolean {
+            if (receivedNonce < 0L) {
+                return false
+            }
             if (receivedNonce + REPLAY_WINDOW_SIZE <= highestReceivedNonce) {
                 return false  // Too old, outside window
             }
@@ -66,26 +69,30 @@ class NoiseSession(
         /**
          * Mark nonce as seen in replay window (matching iOS implementation)
          */
-        private fun markNonceAsSeen(receivedNonce: Long, highestReceivedNonce: Long, replayWindow: ByteArray): Pair<Long, ByteArray> {
+        internal fun markNonceAsSeen(receivedNonce: Long, highestReceivedNonce: Long, replayWindow: ByteArray): Pair<Long, ByteArray> {
             var newHighestReceivedNonce = highestReceivedNonce
             val newReplayWindow = replayWindow.copyOf()
             
             if (receivedNonce > highestReceivedNonce) {
-                val shift = (receivedNonce - highestReceivedNonce).toInt()
+                val shiftLong = receivedNonce - highestReceivedNonce
                 
-                if (shift >= REPLAY_WINDOW_SIZE) {
+                if (shiftLong >= REPLAY_WINDOW_SIZE.toLong()) {
                     // Clear entire window - shift is too large
                     newReplayWindow.fill(0)
                 } else {
-                    // Shift window right by `shift` bits
+                    // Shift window toward higher offsets: bits move LEFT within each byte,
+                    // carrying MSBs from (sourceByteIndex - 1) into the LSBs of byte i.
+                    val shift = shiftLong.toInt()
+                    val byteShift = shift / 8
+                    val bitShift = shift % 8
                     for (i in (REPLAY_WINDOW_BYTES - 1) downTo 0) {
-                        val sourceByteIndex = i - shift / 8
+                        val sourceByteIndex = i - byteShift
                         var newByte = 0
                         
                         if (sourceByteIndex >= 0) {
-                            newByte = (newReplayWindow[sourceByteIndex].toInt() and 0xFF) ushr (shift % 8)
-                            if (sourceByteIndex > 0 && shift % 8 != 0) {
-                                newByte = newByte or ((newReplayWindow[sourceByteIndex - 1].toInt() and 0xFF) shl (8 - shift % 8))
+                            newByte = (newReplayWindow[sourceByteIndex].toInt() and 0xFF) shl bitShift
+                            if (sourceByteIndex > 0 && bitShift != 0) {
+                                newByte = newByte or ((newReplayWindow[sourceByteIndex - 1].toInt() and 0xFF) ushr (8 - bitShift))
                             }
                         }
                         
@@ -96,10 +103,13 @@ class NoiseSession(
                 newHighestReceivedNonce = receivedNonce
                 newReplayWindow[0] = (newReplayWindow[0].toInt() or 1).toByte()  // Mark most recent bit as seen
             } else {
-                val offset = (highestReceivedNonce - receivedNonce).toInt()
-                val byteIndex = offset / 8
-                val bitIndex = offset % 8
-                newReplayWindow[byteIndex] = (newReplayWindow[byteIndex].toInt() or (1 shl bitIndex)).toByte()
+                val offsetLong = highestReceivedNonce - receivedNonce
+                if (offsetLong in 0L until REPLAY_WINDOW_SIZE.toLong()) {
+                    val offset = offsetLong.toInt()
+                    val byteIndex = offset / 8
+                    val bitIndex = offset % 8
+                    newReplayWindow[byteIndex] = (newReplayWindow[byteIndex].toInt() or (1 shl bitIndex)).toByte()
+                }
             }
             
             return Pair(newHighestReceivedNonce, newReplayWindow)

@@ -134,8 +134,9 @@ fun FileViewerDialog(
  */
 private fun tryOpenFile(context: Context, packet: ZemzemeFilePacket) {
     try {
-        // First try to save to temp file and open
-        val tempFile = File.createTempFile("bitchat_", ".${packet.fileName.substringAfterLast(".")}", context.cacheDir)
+        // First try to save to temp file with strictly sanitized extension and open
+        val safeExt = FileUtils.sanitizeExtension(packet.fileName)
+        val tempFile = File.createTempFile("axzora_", ".$safeExt", context.cacheDir)
         tempFile.writeBytes(packet.content)
         tempFile.deleteOnExit()
 

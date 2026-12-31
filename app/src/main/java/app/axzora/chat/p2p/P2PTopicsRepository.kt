@@ -722,4 +722,21 @@ class P2PTopicsRepository private constructor(
         val topicNames = _subscribedTopics.value.map { "\"${it.name}\"" }
         prefs.edit().putString("topics", "[${topicNames.joinToString(",")}]").apply()
     }
+
+    /**
+     * Wipe all persisted P2P topics and in-memory topic state (used by Panic Mode).
+     */
+    fun clearAllData() {
+        stopContinuousRefresh(null)
+        synchronized(presenceLock) {
+            lastPresenceBroadcast.clear()
+            respondedToPeers.clear()
+        }
+        _subscribedTopics.value = emptyList()
+        _topicPeers.value = emptyMap()
+        _topicMessages.value = emptyMap()
+        _topicStates.value = emptyMap()
+        prefs.edit().clear().commit()
+        Log.w(TAG, "Cleared all P2P topics and preferences")
+    }
 }

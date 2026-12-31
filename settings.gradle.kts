@@ -15,6 +15,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "zemzeme-android"
+rootProject.name = "axzora-chat"
 include(":app")
 // Using published Arti AAR; local module not included

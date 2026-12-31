@@ -53,6 +53,11 @@ class NostrDirectMessageHandler(
     fun onGiftWrap(giftWrap: NostrEvent, geohash: String, identity: NostrIdentity) {
         scope.launch(Dispatchers.Default) {
             try {
+                if (giftWrap.kind != NostrKind.GIFT_WRAP || !giftWrap.isValid()) {
+                    Log.w(TAG, "Dropping invalid or unsigned gift wrap event ${giftWrap.id.take(16)}")
+                    return@launch
+                }
+
                 if (dedupe(giftWrap.id)) return@launch
 
                 val messageAge = System.currentTimeMillis() / 1000 - giftWrap.createdAt

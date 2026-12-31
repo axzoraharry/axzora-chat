@@ -3,6 +3,7 @@ package app.axzora.chat
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,6 +11,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -127,6 +129,7 @@ class MainActivity : OrientationAwareActivity() {
         // Initialize app-lock preferences (needed before any lock state check)
         AppLockPreferenceManager.init(applicationContext)
         AppLockManager.initLockState()
+        updateSecureWindowFlag()
 
         // Enable edge-to-edge display for modern Android look
         enableEdgeToEdge()
@@ -171,7 +174,12 @@ class MainActivity : OrientationAwareActivity() {
 
         setContent {
             val isLocked by AppLockManager.isLocked.collectAsState()
+            val isLockEnabled by AppLockManager.isLockEnabled.collectAsState()
             val currentOnboardingState by mainViewModel.onboardingState.collectAsState()
+
+            LaunchedEffect(isLockEnabled) {
+                updateSecureWindowFlag()
+            }
 
             ZemzemeTheme {
                 Scaffold(
@@ -179,8 +187,6 @@ class MainActivity : OrientationAwareActivity() {
                     containerColor = MaterialTheme.colorScheme.background
                 ) { innerPadding ->
                     Box(modifier = Modifier.fillMaxSize()) {
-                        // OTA banner overlays the top edge; invisible while idle.
-                        UpdateBanner(modifier = Modifier.align(Alignment.TopCenter))
                         // Only render chat content when not locked — prevents flash of content
                         if (!isLocked || currentOnboardingState != OnboardingState.COMPLETE) {
                             OnboardingFlowScreen(modifier = Modifier
@@ -192,6 +198,16 @@ class MainActivity : OrientationAwareActivity() {
                             AppLockScreen(
                                 activity = this@MainActivity,
                                 onUnlocked = { AppLockManager.unlock() }
+                            )
+                        }
+                        // OTA banner rendered LAST inside root Box with statusBarsPadding so it is
+                        // never occluded by chat content or the system status bar, and hidden while
+                        // AppLockScreen or onboarding is active.
+                        if (!isLocked && currentOnboardingState == OnboardingState.COMPLETE) {
+                            UpdateBanner(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
                             )
                         }
                     }
@@ -731,8 +747,17 @@ class MainActivity : OrientationAwareActivity() {
         }
     }
     
+    private fun updateSecureWindowFlag() {
+        if (AppLockPreferenceManager.isEnabled()) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        updateSecureWindowFlag()
         // Check Bluetooth and Location status on resume and handle accordingly
         if (mainViewModel.onboardingState.value == OnboardingState.COMPLETE) {
             // Reattach mesh delegate to new ChatViewModel instance after Activity recreation

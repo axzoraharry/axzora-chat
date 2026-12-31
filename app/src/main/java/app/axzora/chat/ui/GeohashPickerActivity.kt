@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -50,22 +51,30 @@ class GeohashPickerActivity : OrientationAwareActivity() {
     companion object {
         const val EXTRA_INITIAL_GEOHASH = "initial_geohash"
         const val EXTRA_RESULT_GEOHASH = "result_geohash"
+        private val GEOHASH_REGEX = Regex("^[0-9bcdefghjkmnpqrstuvwxyz]{1,12}$")
+
+        private fun sanitizeGeohash(raw: String?): String? {
+            val normalized = raw?.trim()?.lowercase() ?: return null
+            return normalized.takeIf { GEOHASH_REGEX.matches(it) }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val initialGeohash = intent.getStringExtra(EXTRA_INITIAL_GEOHASH)?.trim()?.lowercase()
+        val initialGeohash = sanitizeGeohash(intent.getStringExtra(EXTRA_INITIAL_GEOHASH))
         var geohashToFocus: String? = null
         var (initLat, initLon) = 0.0 to 0.0
 
-        if (!initialGeohash.isNullOrEmpty()) {
+        if (initialGeohash != null) {
             geohashToFocus = initialGeohash
             try {
                 val (lat, lon) = Geohash.decodeToCenter(initialGeohash)
-                initLat = lat
-                initLon = lon
+                if (lat.isFinite() && lon.isFinite()) {
+                    initLat = lat
+                    initLon = lon
+                }
             } catch (_: Throwable) {}
         } else {
             // If no initial geohash, try to use the user's coarsest location
@@ -73,12 +82,15 @@ class GeohashPickerActivity : OrientationAwareActivity() {
             val channels = locationManager.availableChannels.value
             if (!channels.isNullOrEmpty()) {
                 val coarsestChannel = channels.minByOrNull { it.geohash.length }
-                if (coarsestChannel != null) {
-                    geohashToFocus = coarsestChannel.geohash
+                val safeCoarsest = sanitizeGeohash(coarsestChannel?.geohash)
+                if (safeCoarsest != null) {
+                    geohashToFocus = safeCoarsest
                     try {
-                        val (lat, lon) = Geohash.decodeToCenter(coarsestChannel.geohash)
-                        initLat = lat
-                        initLon = lon
+                        val (lat, lon) = Geohash.decodeToCenter(safeCoarsest)
+                        if (lat.isFinite() && lon.isFinite()) {
+                            initLat = lat
+                            initLon = lon
+                        }
                     } catch (_: Throwable) {}
                 }
             }
@@ -105,19 +117,36 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
                                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                    settings.allowFileAccess = true
-                                    settings.allowContentAccess = true
+                                    // file:///android_asset/ remains accessible with allowFileAccess = false
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowFileAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowUniversalAccessFromFileURLs = false
                                     webChromeClient = WebChromeClient()
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val url = request?.url?.toString() ?: return true
+                                            // Block all navigations outside our bundled asset page so
+                                            // external links (e.g. Leaflet attribution) cannot load with
+                                            // the Android JavascriptInterface attached.
+                                            return url != "file:///android_asset/geohash_picker.html"
+                                        }
+
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
-                                            // Initialize to last/initial geohash if provided, otherwise center
-                                            if (!geohashToFocus.isNullOrEmpty()) {
+                                            // Initialize to validated geohash if provided, otherwise center
+                                            val safeFocus = sanitizeGeohash(geohashToFocus)
+                                            if (safeFocus != null) {
                                                 evaluateJavascript(
-                                                    "window.focusGeohash('${geohashToFocus}')",
+                                                    "window.focusGeohash('${safeFocus}')",
                                                     null
                                                 )
-                                            } else {
+                                            } else if (initLat.isFinite() && initLon.isFinite()) {
                                                 evaluateJavascript(
                                                     "window.setCenter(${initLat}, ${initLon})",
                                                     null
@@ -133,8 +162,9 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                     addJavascriptInterface(object {
                                         @JavascriptInterface
                                         fun onGeohashChanged(geohash: String) {
+                                            val safe = sanitizeGeohash(geohash) ?: return
                                             runOnUiThread {
-                                                currentGeohash = geohash
+                                                currentGeohash = safe
                                             }
                                         }
                                     }, "Android")
@@ -254,10 +284,12 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                 Button(
                                     onClick = {
                                         webViewRef?.evaluateJavascript("window.getGeohash()") { value ->
-                                            val gh = value?.trim('"') ?: currentGeohash
-                                            val result = Intent().apply { putExtra(EXTRA_RESULT_GEOHASH, gh) }
-                                            setResult(Activity.RESULT_OK, result)
-                                            finish()
+                                            val gh = sanitizeGeohash(value?.trim('"')) ?: sanitizeGeohash(currentGeohash)
+                                            if (gh != null) {
+                                                val result = Intent().apply { putExtra(EXTRA_RESULT_GEOHASH, gh) }
+                                                setResult(Activity.RESULT_OK, result)
+                                                finish()
+                                            }
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(

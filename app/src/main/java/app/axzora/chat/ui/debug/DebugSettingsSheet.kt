@@ -243,23 +243,27 @@ fun DebugSettingsSheet(
                         Text(stringResource(R.string.debug_current_version_fmt, versionInfo), fontFamily = NunitoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF5AC8FA))
                         Text(stringResource(R.string.debug_download_updates_desc), fontFamily = NunitoFontFamily, fontSize = 11.sp, color = colorScheme.onSurface.copy(alpha = 0.7f))
 
-                        // Custom (self-hosted) update feed — works with a private repo / LAN / NAS.
+                        // Custom (self-hosted) update feed — requires HTTPS.
                         var feedUrl by remember { mutableStateOf(updateManager.getCustomFeedUrl()) }
                         OutlinedTextField(
                             value = feedUrl,
                             onValueChange = { feedUrl = it },
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text("Update feed URL (optional)", fontFamily = NunitoFontFamily, fontSize = 11.sp) },
-                            placeholder = { Text("http://host/update.json", fontFamily = NunitoFontFamily, fontSize = 11.sp) },
+                            placeholder = { Text("https://host/update.json", fontFamily = NunitoFontFamily, fontSize = 11.sp) },
                             singleLine = true
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { updateManager.setCustomFeedUrl(feedUrl); updateManager.checkForUpdate() },
+                                onClick = {
+                                    if (updateManager.setCustomFeedUrl(feedUrl)) {
+                                        updateManager.checkForUpdate(ignoreDismissed = true)
+                                    }
+                                },
                                 modifier = Modifier.weight(1f)
                             ) { Text("Apply feed", fontFamily = NunitoFontFamily, fontSize = 11.sp) }
                             OutlinedButton(
-                                onClick = { feedUrl = ""; updateManager.setCustomFeedUrl(""); updateManager.checkForUpdate() },
+                                onClick = { feedUrl = ""; updateManager.setCustomFeedUrl(""); updateManager.checkForUpdate(ignoreDismissed = true) },
                                 modifier = Modifier.weight(1f)
                             ) { Text("Use GitHub", fontFamily = NunitoFontFamily, fontSize = 11.sp) }
                         }
@@ -331,14 +335,16 @@ fun DebugSettingsSheet(
                             )
                         }
 
-                        OutlinedButton(
-                            onClick = { updateManager.testShowUpdateDialog() },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9500))
-                        ) {
-                            Icon(Icons.Filled.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.debug_test_update_dialog), fontFamily = NunitoFontFamily, fontWeight = FontWeight.Medium)
+                        if (app.axzora.chat.BuildConfig.DEBUG) {
+                            OutlinedButton(
+                                onClick = { updateManager.testShowUpdateDialog() },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF9500))
+                            ) {
+                                Icon(Icons.Filled.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.debug_test_update_dialog), fontFamily = NunitoFontFamily, fontWeight = FontWeight.Medium)
+                            }
                         }
 
                         Text(
